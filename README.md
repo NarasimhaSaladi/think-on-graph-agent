@@ -1,409 +1,178 @@
-# 🧠⚡ Think-on-Graph (ToG): Smart AI Reasoning with Knowledge Graphs
+<div align="center">
 
-> **Transform how AI thinks**: Instead of guessing, AI explores structured knowledge graphs to find reliable, traceable answers.
+# Think-on-Graph Agent
 
-[![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Research Paper](https://img.shields.io/badge/Paper-ICLR%202024-red.svg)](https://github.com/IDEA)
+**An LLM agent that answers questions by walking a knowledge graph, and shows the path it took.**
 
----
+A Python and Neo4j implementation of the ideas in [Think-on-Graph (ICLR 2024)](https://arxiv.org/abs/2307.07697).
 
-## 🎯 **The Problem: AI Hallucination**
+![Python 3.10+](https://img.shields.io/badge/Python-3.10+-3776AB?logo=python&logoColor=white)
+![Neo4j](https://img.shields.io/badge/Neo4j-knowledge_graph-4581C3?logo=neo4j&logoColor=white)
+![Azure OpenAI](https://img.shields.io/badge/Azure_OpenAI-GPT--4o-0078D4)
+![Groq](https://img.shields.io/badge/Groq-Llama-F55036)
+[![Paper](https://img.shields.io/badge/arXiv-2307.07697-B31B1B?logo=arxiv&logoColor=white)](https://arxiv.org/abs/2307.07697)
+![Status](https://img.shields.io/badge/status-prototype-orange)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-Current AI systems often "hallucinate" - they make up plausible-sounding but wrong information. This is dangerous for:
+[Why](#why-walk-a-graph) · [How it works](#how-it-works) · [Quick start](#quick-start) · [Output](#what-you-get-back) · [Status](#status-and-known-issues) · [Credits](#credits)
 
-- 🏥 **Healthcare**: Wrong medical advice
-- 📊 **Research**: False scientific facts  
-- 💼 **Business**: Incorrect insights
-- 🎓 **Education**: Misleading information
+</div>
 
-**Why do existing solutions fail?**
-- **Pure AI models**: No access to verified facts
-- **Simple search**: Can't connect complex ideas
-- **Fixed databases**: Don't adapt to new questions
+## Why walk a graph?
 
----
+An LLM answering from memory can be wrong with nothing to check. This agent starts from entities in your question, follows real relationships in a Neo4j graph, and returns the triples it used next to the answer, so a person can check them.
 
-## 🚀 **Think-on-Graph: The Solution**
+| | LLM alone | This agent |
+|---|---|---|
+| Source of facts | Model weights | Your Neo4j graph |
+| Evidence | None | The path of triples, each path with a score |
+| Updating knowledge | Retrain or re-prompt | Edit the graph |
 
-Think-on-Graph introduces the revolutionary **"LLM ⊗ KG"** paradigm - treating LLMs as intelligent agents that **interactively explore** Knowledge Graphs to find the most promising reasoning paths.
+The final answer is still written by an LLM, so check it against the returned paths.
 
-
-### **How It Works (Simple Version)**
+## How it works
 
 ```mermaid
-graph TD
-    A[❓ Your Question] --> B[🎯 Extract Entities]
-    B --> C[🗺️ Map to Knowledge Graph]
-    C --> D[🔍 Explore Connected Facts]
-    D --> E[🧠 AI Ranks Paths]
-    E --> F[📊 Enough Information?]
-    F -->|No| D
-    F -->|Yes| G[💡 Generate Reliable Answer]
-    
-    style A fill:#ff6b6b,stroke:#333,stroke-width:3px
-    style G fill:#51cf66,stroke:#333,stroke-width:3px
+flowchart TD
+    Q["Question"] --> X["Extract entities<br/>LLM"]
+    X --> M["Match to graph nodes<br/>exact name, then fuzzy"]
+    M --> R["Explore relations<br/>score and prune"]
+    R --> E["Explore entities<br/>score and prune"]
+    E --> P["Keep the top N paths"]
+    P --> S{"Enough to answer?<br/>LLM"}
+    S -->|"No, go one hop deeper"| R
+    S -->|"Yes, or depth limit"| A["Answer + reasoning paths"]
+    G[("Neo4j")] -.-> M
+    G -.-> R
+    G -.-> E
+
+    classDef io fill:#1f3a5f,color:#e6f1ff,stroke:#58a6ff
+    classDef llm fill:#33235c,color:#efe6ff,stroke:#a371f7
+    classDef walk fill:#4a2a10,color:#ffe8d6,stroke:#f0883e
+    classDef store fill:#173d24,color:#dcffe4,stroke:#3fb950
+    class Q,A io
+    class X,S llm
+    class M,R,E,P walk
+    class G store
 ```
 
-**Think of it like this:**
-1. **Question**: "What is omnigon?"
-2. **Extract**: Find key entities in your question
-3. **Map**: Connect those entities to your knowledge graph
-4. **Explore**: Follow relationships and connections
-5. **Rank**: AI decides which paths are most relevant
-6. **Answer**: Generate response with clear reasoning trail
+This is the intended design. Parts of the loop do not behave this way yet: see [Status and known issues](#status-and-known-issues).
 
----
+| Phase | What happens | Code |
+|---|---|---|
+| **1. Initialize** | Pull entity names from the question and match them to graph nodes | [`entity_extractor.py`](tog/pipeline/entity_extractor.py), [`entity_mapper.py`](tog/pipeline/entity_mapper.py) |
+| **2. Explore** | From the end of each path, find relations and then entities, score them and prune | [`relation_explorer.py`](tog/pipeline/relation_explorer.py), [`entity_explorer.py`](tog/pipeline/entity_explorer.py) |
+| **3. Reason** | Ask the LLM whether the paths are enough, then write the answer from them | [`exploration_loop.py`](tog/pipeline/exploration_loop.py), [`tog.py`](tog/tog.py) |
 
-## 🏗️ **Architecture Overview**
+<details>
+<summary><b>Detailed phase diagrams</b></summary>
 
-#### **🔄 The Three-Phase Intelligence Loop**
+**Initialization**
 
-1. **🎯 Initialization Phase**
-   - Extract topic entities from user queries
-   - Initialize reasoning paths with high-confidence starting points
-   - Establish beam search foundation
+![Initialization: extract topic entities, match them to the graph, get initial triples](assets/image.png)
 
-    ![alt text](assets/image.png)
+**Exploration**
 
-2. **🔍 Exploration Phase** *(The Core Innovation)*
-   - **Relation Exploration**: LLM identifies most relevant relationships
-   - **Entity Discovery**: Follow promising paths to new entities
-   - **Intelligent Pruning**: Keep only top-N most promising paths
-   - **Iterative Refinement**: Each cycle deepens understanding
+![Exploration: search and prune relations, then entities, until the depth limit](assets/image-1.png)
 
-    ![alt text](assets/image-1.png)
-3. **💡 Reasoning Phase**
-   - Evaluate knowledge sufficiency using LLM intelligence
-   - Generate comprehensive, traceable answers
-   - Provide reasoning path transparency
-   
-    ![alt text](assets/image-2.png)
----
+**Reasoning**
 
-## 🌟 **Key Benefits**
+![Reasoning: the LLM judges whether the paths are enough, then answers](assets/image-2.png)
 
-### **🔍 Reliable & Traceable**
-- Every answer shows its reasoning path
-- No more mysterious "black box" decisions
-- Experts can verify and correct the logic
+</details>
 
-### **🎯 Intelligent Exploration**
-- Doesn't just search randomly
-- Follows logical connections between ideas
-- Builds understanding step by step
+## Quick start
 
-### **💰 Cost-Effective**
-- Works with Azure OpenAI, Groq, and other AI models
-- No expensive training required
-- Smaller AI models can perform like larger ones
-- Enterprise-ready with Azure's security and compliance
+**You need:** Python 3.10+, an Azure OpenAI deployment, and a Neo4j database with the APOC plugin (used for fuzzy name matching).
 
-### **🔧 Plug-and-Play**
-- Works with your existing knowledge graphs
-- Compatible with Neo4j databases
-- Easy to integrate into current systems
-
----
-
-## 📊 **Real Performance Results**
-
-ToG achieves **state-of-the-art results** on complex reasoning tasks:
-
-| Task Type | Previous Best | ToG Performance | Improvement |
-|-----------|---------------|-----------------|-------------|
-| Complex Web Questions | 45.2% | **52.7%** | +7.5% |
-| Multi-hop Reasoning | 76.0% | **81.3%** | +5.3% |
-| Scientific Q&A | 42.8% | **48.9%** | +6.1% |
-
-*All improvements with zero training cost and full answer traceability.*
-
-
-## 🚀 **Getting Started**
-
-### **Quick Installation**
 ```bash
-pip install tog-reasoning
+git clone https://github.com/NarasimhaSaladi/think-on-graph-agent.git
+cd think-on-graph-agent
+python -m venv .venv
+source .venv/bin/activate      # Windows: .venv\Scripts\activate
+pip install neo4j openai groq python-dotenv fuzzywuzzy pyyaml pydantic tenacity
 ```
 
-### **Basic Usage**
+Create a `.env` file in the project root:
+
+```ini
+NEO4J_URI=bolt://localhost:7687
+NEO4J_USERNAME=neo4j
+NEO4J_PASSWORD=your-password
+AZURE_OPENAI_API_KEY=your-key
+AZURE_OPENAI_ENDPOINT=https://your-resource.openai.azure.com
+```
+
+**Graph format:** every node needs `id` and `name` properties, and every relationship needs a unique `id`.
+
+Run this from the project root, because prompts are loaded by relative path:
 
 ```python
-from tog import ToG
-from tog.llms.azure_openai_llm import AzureOpenAILLM
-from tog.kgs.neo4j_kg import Neo4jKnowledgeGraph
+from tog.tog import ToG
+from tog.llms import AzureOpenAILLM
+from tog.kgs import Neo4jKnowledgeGraph
 
-# Set up your Azure OpenAI and knowledge graph
-llm = AzureOpenAILLM(model_name="gpt-4o")
-kg = Neo4jKnowledgeGraph()
+# model_name is your Azure deployment name
+explorer = ToG(llm=AzureOpenAILLM(model_name="gpt-4o"), kg=Neo4jKnowledgeGraph())
 
-# Create the ToG explorer
-explorer = ToG(llm=llm, kg=kg)
-
-# Ask questions and get traced answers
-query = "What is omnigon?"
-result = explorer.explore_and_answer(query)
-
-# Get your answer with reasoning
-print("Answer:", result["answer"])
-print("Success:", result["success"])
-print("Reasoning Paths:")
-for i, path in enumerate(result["paths"], 1):
-    print(f"Path {i} (Confidence: {path['confidence_score']:.2f})")
-    for triple in path["triples"]:
-        subject = triple["subject"]["name"]
-        if triple["predicate"] and triple["object"]:
-            predicate = triple["predicate"]["type"]
-            object_name = triple["object"]["name"]
-            print(f"  {subject} --{predicate}--> {object_name}")
+result = explorer.explore_and_answer("What is Omnigon?", max_iterations=3, max_paths=5)
+print(result["answer"])
 ```
 
-### **Complete Example with Custom Components**
+`max_iterations` limits the depth (default 5) and `max_paths` limits how many paths are kept (default 9). For Groq, use `GroqLLM` with a Llama model and set `GROQ_API_KEY`.
+
+## What you get back
 
 ```python
-from tog import ToG
-from tog.llms.azure_openai_llm import AzureOpenAILLM
-from tog.kgs.neo4j_kg import Neo4jKnowledgeGraph
-from tog.pipeline.entity_extractor import AzureOpenAIEntityExtractor
-from tog.pipeline.entity_mapper import EntityMapper
-from tog.pipeline.mapping_handler import Neo4jMappingHandler
-
-# Initialize components
-llm = AzureOpenAILLM(model_name="gpt-4o")
-kg = Neo4jKnowledgeGraph()
-
-# Initialize entity extractor and mapper
-entity_extractor = AzureOpenAIEntityExtractor(model_name="gpt-4o")
-mapping_handler = Neo4jMappingHandler(kg=kg)
-entity_mapper = EntityMapper(kg=kg, mapping_handler=mapping_handler)
-
-# Create explorer with custom components
-explorer = ToG(
-    llm=llm, 
-    kg=kg,
-    entity_extractor=entity_extractor,
-    entity_mapper=entity_mapper
-)
-
-# Ask complex questions
-query = "What are the key compliance and data protection responsibilities of the CONSULTANT under the agreement?"
-result = explorer.explore_and_answer(
-    query,
-    max_iterations=5,  # How many exploration rounds
-    max_paths=10       # How many paths to maintain
-)
-
-# Process results
-if result["success"]:
-    print("Answer:", result["answer"])
-    print(f"Found {len(result['paths'])} reasoning paths")
-else:
-    print("Could not find answer:", result["answer"])
-```
-
----
-
-## 🎛️ **Configuration Options**
-
-### **Entity Extraction Models**
-
-```python
-# Azure OpenAI
-from tog.pipeline.entity_extractor import AzureOpenAIEntityExtractor
-entity_extractor = AzureOpenAIEntityExtractor(model_name="gpt-4o")
-
-# Groq (faster, cheaper)
-from tog.pipeline.entity_extractor import GroqEntityExtractor
-entity_extractor = GroqEntityExtractor(model_name="llama-3.1-8b")
-```
-
-### **Exploration Parameters**
-
-```python
-result = explorer.explore_and_answer(
-    query="Your question here",
-    max_iterations=3,      # Exploration depth (1-10)
-    max_paths=5,           # Paths to maintain (1-20)
-    initial_entities=None  # Optional: start with specific entities
-)
-```
-
-### **Advanced Configuration**
-
-```python
-# Configure exploration parameters via config
-from tog.config import (
-    DEFAULT_MAX_ITERATIONS,
-    DEFAULT_MAX_PATHS,
-    DEFAULT_MAX_ENTITIES_PER_ROUND,
-    DEFAULT_MAX_RELATIONS
-)
-
-# You can modify these defaults or pass them explicitly
-explorer = ToG(llm=llm, kg=kg)
-result = explorer.explore_and_answer(
-    query,
-    max_iterations=DEFAULT_MAX_ITERATIONS,  # Default: 3
-    max_paths=DEFAULT_MAX_PATHS             # Default: 5
-)
-```
-
----
-
-## 🔧 **Project Structure**
-
-```
-tog/
-├── __init__.py         # Main ToG class
-├── pipeline/           # Core reasoning components
-│   ├── entity_extractor.py    # Extract entities from queries
-│   ├── entity_mapper.py       # Map entities to knowledge graph
-│   ├── entity_explorer.py     # Explore entities in graph
-│   ├── relation_explorer.py   # Explore relationships
-│   ├── exploration_loop.py    # Coordinate exploration
-│   └── mapping_handler.py     # Handle entity mappings
-├── llms/              # AI model integrations
-│   ├── azure_openai_llm.py   # Azure OpenAI integration
-│   └── base_llm.py            # Base LLM interface
-├── kgs/               # Knowledge graph databases
-│   └── neo4j_kg.py           # Neo4j integration
-├── models/            # Data structures
-│   ├── entity.py             # Entity model
-│   └── path.py               # Path model
-├── utils/             # Utilities
-│   └── logger.py             # Logging setup
-└── config.py          # Configuration constants
-```
-
----
-
-## 📈 **Understanding the Results**
-
-### **Result Structure**
-
-```python
-result = {
-    "success": True,           # Whether exploration succeeded
-    "answer": "Generated answer based on paths",
-    "paths": [                 # List of reasoning paths found
+{
+    "success": True,
+    "answer": "...",
+    "paths": [
         {
-            "triples": [       # Knowledge graph triples in path
+            "triples": [
                 {
-                    "subject": {"id": "...", "name": "...", "type": "..."},
+                    "subject":   {"id": "...", "name": "...", "type": "..."},
                     "predicate": {"id": "...", "type": "..."},
-                    "object": {"id": "...", "name": "...", "type": "..."}
+                    "object":    {"id": "...", "name": "...", "type": "..."},
                 }
             ],
-            "confidence_score": 0.85  # How confident the path is
+            "confidence_score": 0.85,
         }
-    ]
+    ],
 }
 ```
 
-### **Path Interpretation**
+The first triple in each path is the starting entity, so its `predicate` is `None`. `confidence_score` comes from the LLM's relevance scores. It is not a calibrated probability.
 
-Each path represents a reasoning chain:
-- **Triples**: Subject → Predicate → Object relationships
-- **Confidence Score**: Higher = more relevant to your query
-- **Multiple Paths**: Different ways to answer the same question
+## Status and known issues
 
----
+This is a prototype. It has no benchmark results of its own yet, and the only automated test is a placeholder.
 
-## 🛠️ **Integration Examples**
+- **Stops after one hop.** The check looks for `SUFFICIENT` in the reply, which also matches `INSUFFICIENT`.
+- **Drops the strongest path.** When there are more than `max_paths` paths, `TopNPaths` removes the highest score instead of the lowest.
+- **Relations are not scored.** `RelationExplorer` reads a missing `prompt_params` attribute, so it falls back to the first relations found.
+- **Incoming relationships do not advance.** Following an edge backwards returns the starting entity instead of its neighbour.
+- **The Streamlit demo does not start.** `tog/demo/main.py` imports `create_sidebar_config` from the wrong module.
 
-### **With Flask API**
+For published results of the method, see the [paper](https://arxiv.org/abs/2307.07697). They were not reproduced here.
 
-```python
-from flask import Flask, request, jsonify
-from tog import ToG
+## Project layout
 
-app = Flask(__name__)
-explorer = ToG(llm=your_llm, kg=your_kg)
+| Path | Contents |
+|---|---|
+| `tog/tog.py` | `ToG`, the main entry point |
+| `tog/pipeline/` | Entity extraction and mapping, exploration, the reasoning loop |
+| `tog/llms/`, `tog/kgs/` | Azure OpenAI and Groq clients, Neo4j access |
+| `tog/models/`, `tog/prompts/` | Entities, relations, paths and prompt templates |
+| `tog/demo/` | Streamlit interface |
+| `KGBuilder/` | Builds a graph from text with an LLM or spaCy |
 
-@app.route('/ask', methods=['POST'])
-def ask_question():
-    query = request.json.get('query')
-    result = explorer.explore_and_answer(query)
-    return jsonify(result)
-```
+## Credits
 
-### **With FastAPI**
+A two-person project by [Akhilesh Malthi](https://github.com/AkhileshMalthi) and [Narasimha Saladi](https://github.com/NarasimhaSaladi), forked from [AkhileshMalthi/think-on-graph-agent](https://github.com/AkhileshMalthi/think-on-graph-agent).
 
-```python
-from fastapi import FastAPI
-from tog import ToG
+Based on [*Think-on-Graph: Deep and Responsible Reasoning of Large Language Model on Knowledge Graph*](https://arxiv.org/abs/2307.07697) (Sun et al., ICLR 2024).
 
-app = FastAPI()
-explorer = ToG(llm=your_llm, kg=your_kg)
+## License
 
-@app.post("/ask")
-async def ask_question(query: str):
-    result = explorer.explore_and_answer(query)
-    return result
-```
-
----
-
-## 🔍 **Troubleshooting**
-
-### **Common Issues**
-
-**No entities found in query**
-```python
-# Solution: Check entity extraction
-extractor = AzureOpenAIEntityExtractor(model_name="gpt-4o")
-entities = extractor.extract_entities("Your query here")
-print("Extracted entities:", entities)
-```
-
-**Entities not mapping to knowledge graph**
-```python
-# Solution: Check entity mapping
-mapper = EntityMapper(kg=kg, mapping_handler=mapping_handler)
-mapped_entities = mapper.map_entities(["entity1", "entity2"])
-print("Mapped entities:", mapped_entities)
-```
-
-**No reasoning paths found**
-```python
-# Solution: Try broader exploration
-result = explorer.explore_and_answer(
-    query,
-    max_iterations=5,    # Increase exploration depth
-    max_paths=10         # Keep more paths
-)
-```
-
----
-## 📚 **Learn More**
-
-### **Documentation** *(Coming Soon)*
-- 📖 Complete API Guide
-- 🎯 Step-by-Step Tutorials
-- 🔧 Configuration Options
-- 📊 Performance Details
-
-### **Community** *(Coming Soon)*
-- 💬 Discussion Forum
-- 🐛 Report Issues
-- 💡 Feature Ideas
-
----
-
-## 📄 **License & Citation**
-
-This project will be open-sourced under the MIT License in an upcoming release.
-
----
-
-<div align="center">
-
-### 🚀 Ready to make AI reasoning reliable and traceable?
-
-📅 **Coming Soon:** Powerful new capabilities to enhance reasoning, traceability, and seamless integration are under development. Stay tuned!
-
-🛠️ **Note:** Current content is under construction. Some features will be released in future updates.
-
-*Think-on-Graph: Where AI meets reliable reasoning.*
-
-</div>
+MIT. See [LICENSE](LICENSE).
