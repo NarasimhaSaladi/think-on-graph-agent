@@ -10,6 +10,7 @@ from tog.pipeline.exploration_loop import ExplorationLoop
 from tog.pipeline.entity_extractor import LLMExtractor, GroqEntityExtractor, AzureOpenAIEntityExtractor
 from tog.pipeline.entity_mapper import EntityMapper
 from tog.pipeline.mapping_handler import Neo4jMappingHandler
+from tog.utils import prompt_utils
 from tog.utils.logger import setup_default_logging
 from tog.config import (
     DEFAULT_MODEL,
@@ -112,7 +113,6 @@ class ToG:
                 "answer": "I couldn't find any entities in your query that match our knowledge graph.",
                 "paths": []
             }
-        print(initial_entities)
         # Step 2: Initialize explorers
         entity_explorer = Neo4jEntityExplorer(
             llm=self.llm,
@@ -170,14 +170,7 @@ class ToG:
             An answer string
         """
         # Format paths for the LLM
-        paths_text = ""
-        for i, path in enumerate(paths, 1):
-            path_str = " → ".join([
-                f"{triple.subject.name}" + 
-                (f" -{triple.predicate.type}→ {triple.object.name}" if triple.predicate and triple.object else "")
-                for triple in path.path
-            ])
-            paths_text += f"{i}. {path_str} (Confidence: {path.confidence_score:.2f})\n"
+        paths_text = prompt_utils.format_paths_for_prompt(paths)
         
         # Generate answer using LLM
         prompt = f"""
@@ -209,28 +202,24 @@ class ToG:
         Returns:
             A dictionary representation of the path
         """
-        return {
-            "triples": [
-                {
-                    "subject": {
-                        "id": triple.subject.id,
-                        "name": triple.subject.name,
-                        "type": triple.subject.type
-                    },
-                    "predicate": {
-                        "id": triple.predicate.id,
-                        "type": triple.predicate.type
-                    } if triple.predicate else None,
-                    "object": {
-                        "id": triple.object.id,
-                        "name": triple.object.name,
-                        "type": triple.object.type
-                    } if triple.object else None
-                }
-                for triple in path.path
-            ],
-            "confidence_score": path.confidence_score
-        }
+        def format_entity(entity):
+            return {"id": entity.id, "name": entity.name, "type": entity.type} if entity else None
+
+        triples = []
+        for triple in path.path:
+            # Report each fact the way the graph states it, not the way it was walked
+            subject, obj = triple.subject, triple.object
+            if triple.is_reversed:
+                subject, obj = obj, subject
+            triples.append({
+                "subject": format_entity(subject),
+                "predicate": {
+                    "id": triple.predicate.id,
+                    "type": triple.predicate.type
+                } if triple.predicate else None,
+                "object": format_entity(obj)
+            })
+        return {"triples": triples, "confidence_score": path.confidence_score}
 
 
 # Example usage

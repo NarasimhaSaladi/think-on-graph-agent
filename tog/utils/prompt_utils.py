@@ -4,6 +4,7 @@ import logging
 from typing import Dict, List, Tuple
 from tog.models.entity import Entity
 from tog.models.relation import Relation
+from tog.models.path import Path
 
 logger = logging.getLogger(__name__)
 
@@ -11,7 +12,6 @@ def format_relations_for_prompt(relations: List[Relation]) -> str:
     """Format relations for LLM prompt."""
     relations_text = ""
     for i, relation in enumerate(relations, 1):
-        is_incoming = relation.metadata.get("is_incoming", False)
         source = relation.metadata.get('source_name', 'Unknown')
         target = relation.metadata.get('target_name', 'Unknown')
         direction = f"{source} → {target}"
@@ -21,12 +21,20 @@ def format_relations_for_prompt(relations: List[Relation]) -> str:
 def create_relations_prompt(query: str, relations_text: str, n: int, entity_name: str = "Unknown Entity") -> str:
     """Create prompt for relation scoring."""
     return f"""
-    Please retrieve {n} relations that contribute to the question and rate their contribution on a scale from 0 to 1 (the sum of the scores of {n} relations is 1). Return the result in valid JSON format.
+    Rate how much each of the {n} relations below helps to answer the question.
     
     Q: {query}
     Topic Entity: {entity_name}
     Relations: 
     {relations_text}
+    
+    Score every relation between 0.0 (not relevant) and 1.0 (highly relevant).
+    Return only a JSON object where the keys are the relation numbers and the values are their scores.
+    Example format:
+    {{
+        "1": 0.9,
+        "2": 0.2
+    }}
     """
 
 def format_entity_relation_tuples(tuples: List[Tuple[Entity, Relation, Entity]]) -> str:
@@ -45,8 +53,26 @@ def format_entity_relation_tuples(tuples: List[Tuple[Entity, Relation, Entity]])
         if target.metadata and "description" in target.metadata:
             target_desc += f": {target.metadata['description']}"
         
+        if relation.source_id == target.id and relation.source_id != source.id:
+            source_desc, target_desc = target_desc, source_desc
+        
         tuples_text += f"{i}. {source_desc} -[{relation_desc}]-> {target_desc}\n"
     return tuples_text
+
+def format_paths_for_prompt(paths: List[Path]) -> str:
+    """Format paths as numbered lines, with arrows that follow the graph's own direction."""
+    lines = []
+    for i, path in enumerate(paths, 1):
+        text = ""
+        for triple in path.path:
+            text = text or triple.subject.name
+            if triple.predicate and triple.object:
+                if triple.is_reversed:
+                    text += f" ←{triple.predicate.type}- {triple.object.name}"
+                else:
+                    text += f" -{triple.predicate.type}→ {triple.object.name}"
+        lines.append(f"{i}. {text} (Confidence: {path.confidence_score:.2f})\n")
+    return "".join(lines)
 
 def create_entity_ranking_prompt(query: str, tuples_text: str) -> str:
     """Create prompt for entity ranking."""

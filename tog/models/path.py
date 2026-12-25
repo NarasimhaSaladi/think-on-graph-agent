@@ -58,12 +58,12 @@ class TopNPaths:
     def add_path(self, path: Path, confidence: float):
         # Use a counter to break ties when confidence values are equal
         self._counter += 1
-        # Store as (priority, counter, path) to handle ties properly
-        heapq.heappush(self.heap, (-confidence, self._counter, path))
-        # Maintain only top n paths
+        # Min-heap, so the pop below drops the weakest path. The negated counter
+        # makes the most recently added path lose a tie.
+        heapq.heappush(self.heap, (confidence, -self._counter, path))
         if len(self.heap) > self.n:
             heapq.heappop(self.heap)
     
     def get_paths(self):
         # Return paths sorted by confidence in descending order
-        return [path for _, _, path in sorted(self.heap)]
+        return [path for _, _, path in sorted(self.heap, reverse=True)]

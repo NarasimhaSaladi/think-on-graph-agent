@@ -56,7 +56,6 @@ class RelationExplorer(ABC):
         # Get all candidate relations for the entity
         candidate_relations = self._get_candidates(entity, visited_entities)
         self.logger.info(f"Found {len(candidate_relations)} candidate relations: {candidate_relations}")
-        print(f"Candidate relations: {candidate_relations}")
         # Prune based on relevance to query
         pruned_relations = self._prune_candidates(entity, candidate_relations)
         self.logger.info(f"Pruned to {len(pruned_relations)} relations")
@@ -98,7 +97,7 @@ class RelationExplorer(ABC):
             relations_text = self._format_relations_text(relations)
             
             # Prepare prompt for ranking
-            prompt = self._create_relations_prompt(relations_text, len(relations))
+            prompt = self._create_relations_prompt(relations_text, len(relations), entity.name)
             
             # Call LLM for scoring
             scores_dict = self._get_llm_scores(prompt)
@@ -109,8 +108,13 @@ class RelationExplorer(ABC):
                     idx = int(idx_str) - 1  # Convert to 0-based index
                     if 0 <= idx < len(relations):
                         relations[idx].metadata["relevance_score"] = float(score)
-                except (ValueError, IndexError) as e:
+                except (ValueError, TypeError) as e:
                     self.logger.warning(f"Error processing score for index {idx_str}: {e}")
+            
+            # A relation the LLM left out must not outrank one it scored low
+            if any("relevance_score" in r.metadata for r in relations):
+                for relation in relations:
+                    relation.metadata.setdefault("relevance_score", 0.0)
             
             # Sort by score in descending order
             scored_relations = sorted(
@@ -130,13 +134,13 @@ class RelationExplorer(ABC):
         """Format relations for the prompt."""
         return prompt_utils.format_relations_for_prompt(relations)
     
-    def _create_relations_prompt(self, relations_text: str, n: int) -> str:
+    def _create_relations_prompt(self, relations_text: str, n: int, entity_name: str) -> str:
         """Create prompt for relation scoring."""
         return prompt_utils.create_relations_prompt(
             self.query,
             relations_text,
             n,
-            self.prompt_params.get('entity_name', 'Unknown Entity')
+            entity_name
         )
     
     def _get_llm_scores(self, prompt: str) -> Dict:
@@ -210,11 +214,7 @@ class Neo4jRelationExplorer(RelationExplorer):
             # Execute both queries
             outgoing_results = self.kg.query(query_outgoing, entity_id=entity.id, visited_entities=visited_list)
             incoming_results = self.kg.query(query_incoming, entity_id=entity.id, visited_entities=visited_list)
-            print("*" * 20)
-            print(outgoing_results)
-            print("*" * 20)
-            print(incoming_results)
-             
+
             # Combine results
             all_results = outgoing_results + incoming_results
             self.logger.debug(f"Found {len(all_results)} total relations ({len(outgoing_results)} outgoing, {len(incoming_results)} incoming)")
@@ -241,7 +241,6 @@ class Neo4jRelationExplorer(RelationExplorer):
                     type=result["relation_type"],
                     metadata=metadata
                 )
-                print('---:'*60, relation)
                 relations.append(relation)
             
             return relations

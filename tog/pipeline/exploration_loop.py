@@ -1,5 +1,6 @@
 from typing import List
 import logging
+import re
 
 from tog.llms import BaseLLM
 from tog.kgs import KnowledgeGraph
@@ -9,6 +10,7 @@ from tog.models.path import Path, TopNPaths
 
 from tog.pipeline.entity_explorer import EntityExplorer
 from tog.pipeline.relation_explorer import RelationExplorer
+from tog.utils import prompt_utils
 
 class ExplorationLoop:
     """
@@ -66,8 +68,6 @@ class ExplorationLoop:
         
         # Step 1: Initialize paths with topic entities
         current_paths = self._initialize_paths(initial_entities)
-        print(f"Initialized {len(current_paths)} paths from initial entities")
-        print("Current paths:", current_paths)
         self.logger.debug(f"Initialized paths: {current_paths}")
         
         # Main exploration loop
@@ -82,9 +82,12 @@ class ExplorationLoop:
             
             # Step 4: Rank paths and select top-N
             current_paths = self._rank_and_select_paths(new_paths)
+            if not current_paths:
+                self.logger.info("No unvisited entities left to explore")
+                break
             
             # Step 5: Check if knowledge is sufficient
-            if self._is_knowledge_sufficient(current_paths):
+            if self._is_knowledge_sufficient(self.top_paths.get_paths()):
                 self.logger.info("Found sufficient knowledge to answer query")
                 break
                 
@@ -257,17 +260,21 @@ class ExplorationLoop:
         
     def _rank_and_select_paths(self, paths: List[Path]) -> List[Path]:
         """
-        Rank paths by score and select top-N.
+        Rank this round's paths by score and select the top-N to extend next.
+        
+        Paths from earlier rounds stay in self.top_paths but are not extended
+        again, because that would only recreate the same paths.
         
         Args:
-            paths: List of paths to rank
+            paths: List of paths found in this round
             
         Returns:
             Top-N paths
         """
-        # All paths should be in self.top_paths already
-        # Just return the current top paths
-        return self.top_paths.get_paths()
+        frontier = TopNPaths(n=self.max_paths)
+        for path in paths:
+            frontier.add_path(path, path.confidence_score)
+        return frontier.get_paths()
     
     def _is_knowledge_sufficient(self, paths: List[Path]) -> bool:
         """
@@ -284,14 +291,7 @@ class ExplorationLoop:
             return False
             
         # Format paths for LLM
-        paths_text = ""
-        for i, path in enumerate(paths, 1):
-            path_str = " → ".join([
-                f"{triple.subject.name}" + 
-                (f" -{triple.predicate.type}→ {triple.object.name}" if triple.predicate and triple.object else "")
-                for triple in path.path
-            ])
-            paths_text += f"{i}. {path_str} (Confidence: {path.confidence_score:.2f})\n"
+        paths_text = prompt_utils.format_paths_for_prompt(paths)
         
         # Prepare LLM prompt
         prompt = f"""
@@ -315,7 +315,8 @@ class ExplorationLoop:
         response = self.llm.generate(messages, temperature=0.3)
         
         # Check if response indicates sufficient knowledge
-        is_sufficient = "SUFFICIENT" in response.upper()
+        verdict = re.search(r"\b(NOT\s+|IN)?SUFFICIENT\b", response.upper())
+        is_sufficient = verdict is not None and verdict.group(1) is None
         
         self.logger.info(f"Knowledge sufficiency check: {is_sufficient}")
         return is_sufficient

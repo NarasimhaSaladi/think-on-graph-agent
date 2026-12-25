@@ -14,7 +14,7 @@ A Python and Neo4j implementation of the ideas in [Think-on-Graph (ICLR 2024)](h
 ![Status](https://img.shields.io/badge/status-prototype-orange)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-[Why](#why-walk-a-graph) · [How it works](#how-it-works) · [Quick start](#quick-start) · [Output](#what-you-get-back) · [Status](#status-and-known-issues) · [Credits](#credits)
+[Why](#why-walk-a-graph) · [How it works](#how-it-works) · [Quick start](#quick-start) · [Output](#what-you-get-back) · [Status](#status-and-limits) · [Credits](#credits)
 
 </div>
 
@@ -35,7 +35,7 @@ The final answer is still written by an LLM, so check it against the returned pa
 ```mermaid
 flowchart TD
     Q["Question"] --> X["Extract entities<br/>LLM"]
-    X --> M["Match to graph nodes<br/>exact name, then fuzzy"]
+    X --> M["Match to graph nodes<br/>exact name, then partial"]
     M --> R["Explore relations<br/>score and prune"]
     R --> E["Explore entities<br/>score and prune"]
     E --> P["Keep the top N paths"]
@@ -55,8 +55,6 @@ flowchart TD
     class M,R,E,P walk
     class G store
 ```
-
-This is the intended design. Parts of the loop do not behave this way yet: see [Status and known issues](#status-and-known-issues).
 
 | Phase | What happens | Code |
 |---|---|---|
@@ -83,7 +81,7 @@ This is the intended design. Parts of the loop do not behave this way yet: see [
 
 ## Quick start
 
-**You need:** Python 3.10+, an Azure OpenAI deployment, and a Neo4j database with the APOC plugin (used for fuzzy name matching).
+**You need:** Python 3.10+, an Azure OpenAI deployment, and a Neo4j database with the APOC plugin (used for partial name matching).
 
 ```bash
 git clone https://github.com/NarasimhaSaladi/think-on-graph-agent.git
@@ -103,7 +101,7 @@ AZURE_OPENAI_API_KEY=your-key
 AZURE_OPENAI_ENDPOINT=https://your-resource.openai.azure.com
 ```
 
-**Graph format:** every node needs `id` and `name` properties, and every relationship needs a unique `id`.
+**Graph format:** every node needs a string `id` and a `name`, and every relationship needs a unique `id`.
 
 Run this from the project root, because prompts are loaded by relative path:
 
@@ -120,6 +118,14 @@ print(result["answer"])
 ```
 
 `max_iterations` limits the depth (default 5) and `max_paths` limits how many paths are kept (default 9). For Groq, use `GroqLLM` with a Llama model and set `GROQ_API_KEY`.
+
+**Demo and tests**, also from the project root:
+
+```bash
+pip install streamlit pandas pytest
+python -m streamlit run tog/demo/main.py
+python -m pytest -q      # no database or API key needed
+```
 
 ## What you get back
 
@@ -144,15 +150,14 @@ print(result["answer"])
 
 The first triple in each path is the starting entity, so its `predicate` is `None`. `confidence_score` comes from the LLM's relevance scores. It is not a calibrated probability.
 
-## Status and known issues
+## Status and limits
 
-This is a prototype. It has no benchmark results of its own yet, and the only automated test is a placeholder.
+This is a prototype. The tests answer a two-hop question on a small graph with a scripted LLM, and the same check was run once by hand against a real Neo4j 5 database. There is no benchmark, and the current version has not been tested with live GPT-4o.
 
-- **Stops after one hop.** The check looks for `SUFFICIENT` in the reply, which also matches `INSUFFICIENT`.
-- **Drops the strongest path.** When there are more than `max_paths` paths, `TopNPaths` removes the highest score instead of the lowest.
-- **Relations are not scored.** `RelationExplorer` reads a missing `prompt_params` attribute, so it falls back to the first relations found.
-- **Incoming relationships do not advance.** Following an edge backwards returns the starting entity instead of its neighbour.
-- **The Streamlit demo does not start.** `tog/demo/main.py` imports `create_sidebar_config` from the wrong module.
+- **Cost grows quickly.** Each candidate relation gets its own entity-scoring call, so one round can make up to `max_paths` × `max_relations` LLM calls (81 with the defaults).
+- **A path's score reflects its last hop only.** It is the average of that hop's relation and entity scores.
+- **Name matching handles partial names, not misspellings.** “Git” can match “GitHub”, but “GitHubb” matches nothing.
+- **The demo uses Azure OpenAI only**, and its sliders for entities per round, relations and temperature have no effect yet.
 
 For published results of the method, see the [paper](https://arxiv.org/abs/2307.07697). They were not reproduced here.
 

@@ -116,10 +116,9 @@ class EntityExplorer(ABC):
                 try:
                     idx = int(idx_str) - 1  # Convert to 0-based index
                     if 0 <= idx < len(entity_relation_tuples):
-                        _, relation, target = entity_relation_tuples[idx]
+                        target = entity_relation_tuples[idx][2]
                         target.metadata["relevance_score"] = float(score)
-                        relation.metadata["relevance_score"] = float(score)  # Also score the relation
-                except (ValueError, IndexError) as e:
+                except (ValueError, TypeError) as e:
                     self.logger.warning(f"Error processing score for index {idx_str}: {e}")
             
             # Sort by score in descending order
@@ -153,7 +152,8 @@ class Neo4jEntityExplorer(EntityExplorer):
             visited_entities: Set of entity IDs to avoid
             
         Returns:
-            A list of tuples (source_entity, relation, target_entity)
+            A list of tuples (entity, relation, neighbour). The neighbour is the
+            entity to visit next, whichever way the relation points.
         """
         entity_relation_tuples = []
         
@@ -243,6 +243,10 @@ class Neo4jEntityExplorer(EntityExplorer):
                     metadata={k: v for k, v in result.get("target_properties", {}).items() 
                               if k not in ["id", "name"]}
                 )
+                
+                # On an incoming relation the neighbour is the source
+                if target_entity.id == entity.id:
+                    source_entity, target_entity = target_entity, source_entity
                 
                 # Add the tuple to the list
                 entity_relation_tuples.append((source_entity, relation, target_entity))
